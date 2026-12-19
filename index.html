@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QR-Link – optischer Datenkanal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--panel:light-dark(#f6f6f7,#1d1f22);--ink:light-dark(#111,#ececec);--mute:light-dark(#5b5e63,#9a9da3);--line:light-dark(#cfd1d5,#2e3136);--acc:#ff4f00}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,system-ui,sans-serif;overflow-x:clip}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+button,select,input{font:inherit;font-size:16px}
+button{min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:500}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+select{min-height:44px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);width:100%}
+input[type=range]{width:100%;accent-color:var(--acc)}
+</style>
+</head>
+<body>
+
+<style>
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:22px;line-height:1.1;margin:0;font-weight:700}
+h1 small{display:block;font-size:13px;font-weight:400;color:var(--mute);margin-top:4px}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+nav button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#warn{display:none;margin:12px 20px 0;padding:12px 14px;border-radius:8px;background:#ffe3d6;color:#5a1d00;font-size:14px}
+</style>
+<header>
+  <h1>QR-Link<small>Optischer Datenkanal: Bildschirm → Kamera</small></h1>
+  <nav id="tabs">
+    <button data-m="send" aria-pressed="true">Senden</button>
+    <button data-m="recv" aria-pressed="false">Empfangen</button>
+    <button data-m="duplex" aria-pressed="false">Duplex</button>
+  </nav>
+</header>
+<div id="warn"></div>
+
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;padding:20px;max-width:1400px;margin:0 auto}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}}
+#stage{position:relative;background:#fff;border-radius:12px;display:grid;place-items:center;min-height:300px;aspect-ratio:1/1;max-height:calc(100vh - 120px);margin-inline:auto;width:100%;overflow:hidden}
+#qr{display:block;width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
+#vid{width:100%;height:100%;object-fit:cover;background:#000;display:none}
+#stage.cam #vid{display:block}
+#stage.cam #qr{display:none}
+#stage.duplex #vid{display:block;position:absolute;right:10px;bottom:10px;width:28%;height:auto;aspect-ratio:1/1;border-radius:8px;border:2px solid var(--acc)}
+#box{position:absolute;inset:5%;border:2px dashed var(--acc);border-radius:6px;pointer-events:none;display:none}
+#stage.cam #box{display:block}
+#idle{position:absolute;color:#5b5e63;font-size:15px;text-align:center;padding:20px}
+aside{display:flex;flex-direction:column;gap:14px}
+fieldset{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px;margin:0;display:grid;gap:12px}
+legend{font-weight:500;padding:0 6px}
+label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+label b{color:var(--ink);font-weight:500}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.chk{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px}
+.chk input{width:20px;height:20px;accent-color:var(--acc)}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:14px}
+dt{color:var(--mute)}dd{margin:0;text-align:end;font-variant-numeric:tabular-nums;font-weight:500}
+dd.big{font-size:22px;color:var(--acc)}
+#meter{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+#meter i{display:block;height:100%;width:0;background:var(--acc)}
+#log{font-size:12px;color:var(--mute);min-height:1.5em;overflow-wrap:anywhere}
+.hide{display:none!important}
+</style>
+<main>
+  <section id="stage">
+    <canvas id="qr" width="10" height="10"></canvas>
+    <video id="vid" playsinline muted autoplay></video>
+    <div id="box"></div>
+    <div id="idle">Auf „Start“ drücken</div>
+  </section>
+
+  <aside>
+    <fieldset id="fsSend">
+      <legend>Sender</legend>
+      <label>Quelle
+        <select id="src"><option value="data">Testdaten (Durchsatz messen)</option><option value="mic">Mikrofon (Sprache)</option></select>
+      </label>
+      <label id="codecL" class="hide">Audio-Codec
+        <select id="codec"><option value="opus">Opus 12 kbit/s (WebCodecs)</option><option value="mulaw">μ-law 8 kHz, 64 kbit/s (Fallback)</option></select>
+      </label>
+      <label id="sizeL">Nutzdaten pro Frame: <b id="sizeV"></b>
+        <input id="size" type="range" min="50" max="2000" step="50" value="400">
+      </label>
+      <label>QR-Frames pro Sekunde: <b id="fpsV"></b>
+        <input id="fps" type="range" min="1" max="30" step="1" value="8">
+      </label>
+      <label>Fehlerkorrektur
+        <select id="ecc"><option value="L">L (7 %), maximale Kapazität</option><option value="M" selected>M (15 %)</option><option value="Q">Q (25 %)</option></select>
+      </label>
+      <label class="chk" id="redL"><input id="red" type="checkbox" checked> Audio-Frames doppelt senden (Redundanz)</label>
+      <div id="meter" class="hide"><i></i></div>
+      <dl>
+        <dt>QR-Version</dt><dd id="sVer">–</dd>
+        <dt>Bytes pro Frame</dt><dd id="sBytes">–</dd>
+        <dt>Brutto-Rate</dt><dd id="sRate" class="big">–</dd>
+        <dt>Gesendete Frames</dt><dd id="sSeq">0</dd>
+      </dl>
+      <button id="sBtn" class="go">Start</button>
+    </fieldset>
+
+    <fieldset id="fsRecv" class="hide">
+      <legend>Empfänger</legend>
+      <label>Kamera
+        <select id="cam"><option value="environment">Rückkamera</option><option value="user">Frontkamera</option></select>
+      </label>
+      <label>Analyseauflösung (Pixel)
+        <select id="proc"><option>480</option><option selected>720</option><option>960</option></select>
+      </label>
+      <dl>
+        <dt>Nutzrate</dt><dd id="rRate" class="big">–</dd>
+        <dt>Verlust</dt><dd id="rLoss">–</dd>
+        <dt>Neue Pakete/s</dt><dd id="rNew">–</dd>
+        <dt>Erkannt / analysiert pro s</dt><dd id="rDec">–</dd>
+        <dt>Decodierzeit</dt><dd id="rMs">–</dd>
+        <dt>Audio empfangen / verloren</dt><dd id="rAud">–</dd>
+        <dt>Audio-Puffer</dt><dd id="rBuf">–</dd>
+      </dl>
+      <div id="log"></div>
+      <div class="row"><button id="rBtn" class="go">Start</button><button id="rReset">Zähler zurücksetzen</button></div>
+    </fieldset>
+  </aside>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+// ===== CORE-START (reine Funktionen, ohne DOM) =====
+const MAGIC = 0x51, T_DATA = 1, T_AUDIO = 2, C_OPUS = 1, C_MULAW = 2;
+
+function buildDataPacket(seq, size) {
+  size = Math.max(8, size);
+  const b = new Uint8Array(size);
+  b[0] = MAGIC; b[1] = T_DATA;
+  new DataView(b.buffer).setUint32(2, seq >>> 0);
+  for (let i = 6; i < size; i++) b[i] = (seq * 31 + i * 7) & 255;
+  return b;
+}
+
+// entries: [{f: frameSeq (u16), d: Uint8Array}]
+function buildAudioPacket(codec, entries) {
+  let n = 4; for (const e of entries) n += 4 + e.d.length;
+  const b = new Uint8Array(n), v = new DataView(b.buffer);
+  b[0] = MAGIC; b[1] = T_AUDIO; b[2] = codec; b[3] = entries.length;
+  let o = 4;
+  for (const e of entries) { v.setUint16(o, e.f & 0xffff); v.setUint16(o + 2, e.d.length); b.set(e.d, o + 4); o += 4 + e.d.length; }
+  return b;
+}
+
+function parsePacket(b) {
+  if (!b || b.length < 4 || b[0] !== MAGIC) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (b[1] === T_DATA && b.length >= 8) {
+    const seq = v.getUint32(2);
+    let ok = true;
+    for (let i = 6; i < b.length; i++) if (b[i] !== ((seq * 31 + i * 7) & 255)) { ok = false; break; }
+    return { type: T_DATA, seq, size: b.length, ok };
+  }
+  if (b[1] === T_AUDIO) {
+    const codec = b[2], n = b[3], entries = [];
+    let o = 4;
+    for (let k = 0; k < n; k++) {
+      if (o + 4 > b.length) return null;
+      const f = v.getUint16(o), len = v.getUint16(o + 2);
+      if (o + 4 + len > b.length) return null;
+      entries.push({ f, d: b.slice(o + 4, o + 4 + len) });
+      o += 4 + len;
+    }
+    return { type: T_AUDIO, codec, entries, size: b.length };
+  }
+  return null;
+}
+
+// Byte-Array -> String mit je einem Zeichen pro Byte (QR-Byte-Modus, keine UTF-8-Umwandlung)
+function toLatin1(b) { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; }
+
+// a ist neuer als b (16-Bit-Zähler mit Überlauf)
+function newer16(a, b) { const d = (a - b) & 0xffff; return d > 0 && d < 32768; }
+
+function mulawEnc(s) {
+  let x = Math.round(Math.max(-1, Math.min(1, s)) * 32767);
+  const sign = x < 0 ? 0x80 : 0; if (x < 0) x = -x;
+  x = Math.min(x + 132, 32635);
+  let exp = 7; for (let m = 0x4000; (x & m) === 0 && exp > 0; m >>= 1) exp--;
+  const man = (x >> (exp + 3)) & 0x0f;
+  return ~(sign | (exp << 4) | man) & 0xff;
+}
+function mulawDec(u) {
+  u = ~u & 0xff;
+  const sign = u & 0x80, exp = (u >> 4) & 7, man = u & 0x0f;
+  const x = (((man << 3) + 132) << exp) - 132;
+  return (sign ? -x : x) / 32768;
+}
+
+// Linearer Resampler mit Zustand über Blockgrenzen; beim Heruntertasten einfacher Tiefpass davor
+function makeResampler(from, to) {
+  if (from === to) return x => x;
+  const step = from / to;
+  let pos = 0, last = 0, y1 = 0, y2 = 0;
+  const a = to < from ? 1 - Math.exp(-2 * Math.PI * (to * 0.42) / from) : 1;
+  return x => {
+    const f = new Float32Array(x.length);
+    for (let i = 0; i < x.length; i++) { y1 += a * (x[i] - y1); y2 += a * (y1 - y2); f[i] = y2; }
+    const n = f.length, out = [];
+    while (pos < n) {
+      const i = Math.floor(pos), fr = pos - i;
+      const s0 = i === 0 ? last : f[i - 1], s1 = f[i];
+      out.push(s0 + (s1 - s0) * fr);
+      pos += step;
+    }
+    pos -= n; last = f[n - 1];
+    return Float32Array.from(out);
+  };
+}
+// ===== CORE-END =====
+
+{
+const $ = id => document.getElementById(id);
+const stage = $('stage'), qrC = $('qr'), vid = $('vid');
+let mode = 'send';
+
+// ---------- Hinweis: Kamera/Mikrofon brauchen einen sicheren Kontext ----------
+if (!window.isSecureContext) {
+  const w = $('warn');
+  w.style.display = 'block';
+  w.textContent = 'Diese Seite läuft nicht über HTTPS oder localhost. Kamera und Mikrofon sind deshalb gesperrt. QR-Senden mit Testdaten funktioniert trotzdem. Zum Empfangen die Seite über https:// öffnen (siehe Anleitung).';
+}
+if (typeof qrcode === 'undefined' || typeof jsQR === 'undefined') {
+  const w = $('warn'); w.style.display = 'block';
+  w.textContent = 'QR-Bibliotheken konnten nicht geladen werden (Internetverbindung nötig für cdn.jsdelivr.net).';
+}
+
+let wakeLock = null;
+async function keepAwake(on) {
+  try { if (on && !wakeLock) wakeLock = await navigator.wakeLock?.request('screen'); else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; } } catch (e) {}
+}
+
+// ======================= SENDER =======================
+const S = { run: false, seq: 0, last: 0, raf: 0, mic: null, queue: [], prev: [], fseq: 0, sentBytes: 0, t0: 0, rms: 0 };
+
+function updLabels() {
+  $('sizeV').textContent = $('size').value + ' Byte';
+  $('fpsV').textContent = $('fps').value;
+  const mic = $('src').value === 'mic';
+  $('codecL').classList.toggle('hide', !mic);
+  $('redL').classList.toggle('hide', !mic);
+  $('meter').classList.toggle('hide', !mic);
+  $('sizeL').classList.toggle('hide', mic);
+}
+['size', 'fps', 'src'].forEach(id => $(id).addEventListener('input', updLabels));
+updLabels();
+
+function drawQR(bytes) {
+  const q = qrcode(0, $('ecc').value);
+  q.addData(toLatin1(bytes), 'Byte');
+  q.make();
+  const n = q.getModuleCount(), quiet = 4, total = n + quiet * 2;
+  const r = stage.getBoundingClientRect();
+  const target = Math.min(r.width, r.height) * (devicePixelRatio || 1);
+  const cell = Math.max(2, Math.floor(target / total));
+  const px = cell * total;
+  if (qrC.width !== px) { qrC.width = px; qrC.height = px; }
+  const g = qrC.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, px, px);
+  g.fillStyle = '#000';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) g.fillRect((x + quiet) * cell, (y + quiet) * cell, cell, cell);
+  $('sVer').textContent = ((n - 17) / 4) + ' (' + n + '×' + n + ')';
+  $('sBytes').textContent = bytes.length;
+}
+
+function nextPacket() {
+  if ($('src').value === 'data') return buildDataPacket(S.seq, +$('size').value);
+  const fresh = S.queue.splice(0);
+  let entries = $('red').checked ? S.prev.concat(fresh) : fresh;
+  // Obergrenze, damit der QR-Code lesbar bleibt
+  let bytes = 4; const keep = [];
+  for (let i = entries.length - 1; i >= 0; i--) { bytes += 4 + entries[i].d.length; if (bytes > 1800) break; keep.unshift(entries[i]); }
+  S.prev = fresh;
+  return buildAudioPacket($('codec').value === 'opus' ? C_OPUS : C_MULAW, keep);
+}
+
+function sendLoop(t) {
+  if (!S.run) return;
+  S.raf = requestAnimationFrame(sendLoop);
+  const period = 1000 / +$('fps').value;
+  if (t - S.last < period - 2) return;
+  S.last = t;
+  const p = nextPacket();
+  try { drawQR(p); } catch (e) { $('sBytes').textContent = 'zu groß für QR'; return; }
+  S.seq++; S.sentBytes += p.length;
+  $('sSeq').textContent = S.seq;
+  const sec = (performance.now() - S.t0) / 1000;
+  if (sec > 0.5) $('sRate').textContent = (S.sentBytes * 8 / sec / 1000).toFixed(1) + ' kbit/s';
+  if (S.mic) $('meter').firstElementChild.style.width = Math.min(100, S.rms * 400) + '%';
+}
+
+async function startMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const ctx = new AudioContext();
+  const srcN = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(1024, 1, 1);
+  const codec = $('codec').value;
+  const m = { stream, ctx, proc, enc: null };
+  if (codec === 'opus') {
+    if (typeof AudioEncoder === 'undefined') throw new Error('Dieser Browser hat keinen Opus-Encoder (WebCodecs). Chrome/Edge nutzen oder μ-law wählen.');
+    const rs = makeResampler(ctx.sampleRate, 48000);
+    let ts = 0;
+    m.enc = new AudioEncoder({
+      output: ch => { const d = new Uint8Array(ch.byteLength); ch.copyTo(d); S.queue.push({ f: S.fseq++ & 0xffff, d }); },
+      error: e => log('Encoder: ' + e.message)
+    });
+    m.enc.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 12000, opus: { frameDuration: 20000, application: 'voip' } });
+    proc.onaudioprocess = ev => {
+      const x = ev.inputBuffer.getChannelData(0); meter(x);
+      const y = rs(x); if (!y.length) return;
+      m.enc.encode(new AudioData({ format: 'f32', sampleRate: 48000, numberOfFrames: y.length, numberOfChannels: 1, timestamp: ts, data: y }));
+      ts += y.length / 48000 * 1e6;
+    };
+  } else {
+    const rs = makeResampler(ctx.sampleRate, 8000);
+    let acc = [];
+    proc.onaudioprocess = ev => {
+      const x = ev.inputBuffer.getChannelData(0); meter(x);
+      const y = rs(x);
+      for (let i = 0; i < y.length; i++) acc.push(mulawEnc(y[i]));
+      while (acc.length >= 160) S.queue.push({ f: S.fseq++ & 0xffff, d: Uint8Array.from(acc.splice(0, 160)) });
+    };
+  }
+  srcN.connect(proc); proc.connect(ctx.destination); // ScriptProcessor läuft nur verbunden; Ausgabe bleibt still
+  return m;
+}
+function meter(x) { let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * x[i]; S.rms = Math.sqrt(s / x.length); }
+
+async function startSend() {
+  S.seq = 0; S.sentBytes = 0; S.queue = []; S.prev = []; S.fseq = 0; S.t0 = performance.now(); S.last = 0;
+  if ($('src').value === 'mic') {
+    try { S.mic = await startMic(); } catch (e) { log(e.message); $('warn').style.display = 'block'; $('warn').textContent = e.message; return false; }
+  }
+  S.run = true; $('idle').style.display = 'none';
+  S.raf = requestAnimationFrame(sendLoop);
+  return true;
+}
+function stopSend() {
+  S.run = false; cancelAnimationFrame(S.raf);
+  if (S.mic) { try { S.mic.enc?.close(); } catch (e) {} S.mic.stream.getTracks().forEach(t => t.stop()); S.mic.ctx.close(); S.mic = null; }
+}
+
+// ======================= EMPFÄNGER =======================
+const R = { run: false, stream: null, busy: false, cv: document.createElement('canvas'), stats: null, audio: null };
+const rg = R.cv.getContext('2d', { willReadFrequently: true });
+
+function resetStats() {
+  R.stats = { first: null, max: null, uniq: new Set(), uniqN: 0, bytes: 0, win: { frames: 0, dec: 0, fresh: 0, bytes: 0, ms: 0 }, t: performance.now(), aRx: 0, aLost: 0, aLast: null };
+  ['rRate', 'rLoss', 'rNew', 'rDec', 'rMs', 'rAud', 'rBuf'].forEach(id => $(id).textContent = '–');
+}
+resetStats();
+$('rReset').addEventListener('click', resetStats);
+
+function log(s) { $('log').textContent = s; }
+
+function makePlayer() {
+  const ctx = new AudioContext();
+  const P = { ctx, head: 0, dec: null, codec: 0 };
+  P.play = (f32, rate) => {
+    const now = ctx.currentTime;
+    if (P.head < now + 0.02 || P.head > now + 1.0) P.head = now + 0.2; // Jitter-Puffer 200 ms, Neustart bei Lücke oder Stau
+    const buf = ctx.createBuffer(1, f32.length, rate); buf.copyToChannel(f32, 0);
+    const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start(P.head);
+    P.head += buf.duration;
+  };
+  P.ensureOpus = () => {
+    if (P.dec) return true;
+    if (typeof AudioDecoder === 'undefined') { log('Kein Opus-Decoder in diesem Browser. Sender auf μ-law umstellen.'); return false; }
+    P.dec = new AudioDecoder({
+      output: ad => { const f = new Float32Array(ad.numberOfFrames); ad.copyTo(f, { planeIndex: 0, format: 'f32-planar' }); P.play(f, ad.sampleRate); ad.close(); },
+      error: e => log('Decoder: ' + e.message)
+    });
+    P.dec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+    return true;
+  };
+  return P;
+}
+
+function onAudio(p) {
+  const st = R.stats, P = R.audio; if (!P) return;
+  const ents = p.entries.slice().sort((a, b) => newer16(a.f, b.f) ? 1 : -1);
+  for (const e of ents) {
+    if (st.aLast !== null && !newer16(e.f, st.aLast)) continue; // Duplikat (Redundanz oder gleicher QR mehrfach gesehen)
+    if (st.aLast !== null) st.aLost += ((e.f - st.aLast) & 0xffff) - 1;
+    st.aLast = e.f; st.aRx++;
+    if (p.codec === C_OPUS) {
+      if (P.ensureOpus()) P.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: e.f * 20000, data: e.d }));
+    } else {
+      const f = new Float32Array(e.d.length); for (let i = 0; i < f.length; i++) f[i] = mulawDec(e.d[i]);
+      P.play(f, 8000);
+    }
+  }
+}
+
+function onPacket(p) {
+  const st = R.stats;
+  if (p.type === T_DATA) {
+    if (!p.ok) { log('Paket ' + p.seq + ': Inhalt fehlerhaft'); return; }
+    if (st.uniq.has(p.seq)) return;
+    st.uniq.add(p.seq); st.uniqN++;
+    if (st.uniq.size > 5000) st.uniq = new Set([...st.uniq].slice(-2000));
+    if (st.first === null || p.seq < st.first) st.first = p.seq;
+    if (st.max === null || p.seq > st.max) st.max = p.seq;
+    st.bytes += p.size; st.win.fresh++; st.win.bytes += p.size;
+    log('Daten-Paket #' + p.seq + ', ' + p.size + ' Byte');
+  } else if (p.type === T_AUDIO) {
+    const before = st.aRx; onAudio(p);
+    if (st.aRx > before) { st.win.fresh++; st.win.bytes += p.size; }
+    log('Audio-Paket, ' + p.entries.length + ' Frames, ' + (p.codec === C_OPUS ? 'Opus' : 'μ-law'));
+  }
+}
+
+function scan() {
+  if (!R.run) return;
+  const next = () => { if (!R.run) return; vid.requestVideoFrameCallback ? vid.requestVideoFrameCallback(scan) : requestAnimationFrame(scan); };
+  if (vid.readyState < 2 || R.busy) return next();
+  R.busy = true;
+  const P = +$('proc').value, vw = vid.videoWidth, vh = vid.videoHeight;
+  const side = Math.min(vw, vh) * 0.9, sx = (vw - side) / 2, sy = (vh - side) / 2;
+  if (R.cv.width !== P) { R.cv.width = P; R.cv.height = P; }
+  rg.drawImage(vid, sx, sy, side, side, 0, 0, P, P);
+  const img = rg.getImageData(0, 0, P, P);
+  const t = performance.now();
+  const res = jsQR(img.data, P, P, { inversionAttempts: 'dontInvert' });
+  const w = R.stats.win; w.frames++; w.ms += performance.now() - t;
+  if (res && res.binaryData && res.binaryData.length) {
+    w.dec++;
+    const p = parsePacket(Uint8Array.from(res.binaryData));
+    if (p) onPacket(p);
+  }
+  R.busy = false;
+  next();
+}
+
+function statTick() {
+  if (!R.run) return;
+  const st = R.stats, w = st.win, now = performance.now(), dt = (now - st.t) / 1000;
+  if (dt >= 1) {
+    $('rRate').textContent = (w.bytes * 8 / dt / 1000).toFixed(1) + ' kbit/s';
+    $('rNew').textContent = (w.fresh / dt).toFixed(1);
+    $('rDec').textContent = (w.dec / dt).toFixed(1) + ' / ' + (w.frames / dt).toFixed(1);
+    $('rMs').textContent = w.frames ? (w.ms / w.frames).toFixed(0) + ' ms' : '–';
+    if (st.first !== null) { const exp = st.max - st.first + 1; $('rLoss').textContent = (100 * (1 - st.uniqN / exp)).toFixed(1) + ' % (' + st.uniqN + '/' + exp + ')'; }
+    if (st.aRx) $('rAud').textContent = st.aRx + ' / ' + st.aLost + ' (' + (100 * st.aLost / (st.aRx + st.aLost)).toFixed(1) + ' %)';
+    if (R.audio) $('rBuf').textContent = Math.max(0, (R.audio.head - R.audio.ctx.currentTime) * 1000).toFixed(0) + ' ms';
+    st.win = { frames: 0, dec: 0, fresh: 0, bytes: 0, ms: 0 }; st.t = now;
+  }
+  setTimeout(statTick, 250);
+}
+
+async function startRecv() {
+  try {
+    R.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: $('cam').value }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+  } catch (e) { log('Kamera nicht verfügbar: ' + e.message); $('warn').style.display = 'block'; $('warn').textContent = 'Kamera nicht verfügbar: ' + e.message; return false; }
+  const tr = R.stream.getVideoTracks()[0];
+  try { await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+  vid.srcObject = R.stream; await vid.play().catch(() => {});
+  if (!R.audio) R.audio = makePlayer(); // AudioContext entsteht im Klick, darf daher abspielen
+  R.audio.ctx.resume();
+  resetStats(); R.run = true;
+  if (mode === 'recv') { $('idle').style.display = 'none'; }
+  const s = tr.getSettings(); log('Kamera ' + s.width + '×' + s.height + ' @ ' + (s.frameRate ? Math.round(s.frameRate) : '?') + ' fps');
+  scan(); statTick();
+  return true;
+}
+function stopRecv() {
+  R.run = false;
+  if (R.stream) { R.stream.getTracks().forEach(t => t.stop()); R.stream = null; }
+  vid.srcObject = null;
+  if (R.audio) { try { R.audio.dec?.close(); } catch (e) {} R.audio.ctx.close(); R.audio = null; }
+}
+
+// ======================= UI =======================
+$('sBtn').addEventListener('click', async () => {
+  if (S.run) { stopSend(); $('sBtn').textContent = 'Start'; $('sBtn').className = 'go'; keepAwake(R.run); return; }
+  if (await startSend()) { $('sBtn').textContent = 'Stopp'; $('sBtn').className = ''; keepAwake(true); }
+});
+$('rBtn').addEventListener('click', async () => {
+  if (R.run) { stopRecv(); $('rBtn').textContent = 'Start'; $('rBtn').className = 'go'; keepAwake(S.run); return; }
+  if (await startRecv()) { $('rBtn').textContent = 'Stopp'; $('rBtn').className = ''; keepAwake(true); }
+});
+$('src').addEventListener('change', () => { if (S.run) { stopSend(); startSend(); } });
+$('codec').addEventListener('change', () => { if (S.run) { stopSend(); startSend(); } });
+
+function setMode(m) {
+  stopSend(); stopRecv();
+  $('sBtn').textContent = 'Start'; $('sBtn').className = 'go';
+  $('rBtn').textContent = 'Start'; $('rBtn').className = 'go';
+  keepAwake(false);
+  mode = m;
+  document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
+  $('fsSend').classList.toggle('hide', m === 'recv');
+  $('fsRecv').classList.toggle('hide', m === 'send');
+  stage.className = m === 'recv' ? 'cam' : m === 'duplex' ? 'duplex' : '';
+  $('cam').value = m === 'duplex' ? 'user' : 'environment';
+  $('idle').style.display = m === 'recv' ? 'none' : 'block';
+  const g = qrC.getContext('2d'); g.clearRect(0, 0, qrC.width, qrC.height);
+}
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
+if (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)) setMode('recv');
+}
+</script>
+</body>
+</html>

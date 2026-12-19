@@ -30,7 +30,7 @@ nav button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color
 #warn{display:none;margin:12px 20px 0;padding:12px 14px;border-radius:8px;background:#ffe3d6;color:#5a1d00;font-size:14px}
 </style>
 <header>
-  <h1>QR-Link<small>Optischer Datenkanal: Bildschirm → Kamera</small></h1>
+  <h1>QR-Link<small>Optischer Datenkanal: Bildschirm → Kamera · Version 3</small></h1>
   <nav id="tabs">
     <button data-m="send" aria-pressed="true">Senden</button>
     <button data-m="recv" aria-pressed="false">Empfangen</button>
@@ -89,10 +89,10 @@ dd.big{font-size:22px;color:var(--acc)}
         <select id="codec"><option value="opus">Opus 12 kbit/s (WebCodecs)</option><option value="mulaw">μ-law 8 kHz, 64 kbit/s (Fallback)</option></select>
       </label>
       <label id="sizeL">Nutzdaten pro Frame: <b id="sizeV"></b>
-        <input id="size" type="range" min="50" max="2000" step="50" value="400">
+        <input id="size" type="range" min="50" max="2000" step="50" value="150">
       </label>
       <label>QR-Frames pro Sekunde: <b id="fpsV"></b>
-        <input id="fps" type="range" min="1" max="30" step="1" value="8">
+        <input id="fps" type="range" min="1" max="30" step="1" value="4">
       </label>
       <label>Fehlerkorrektur
         <select id="ecc"><option value="L">L (7 %), maximale Kapazität</option><option value="M" selected>M (15 %)</option><option value="Q">Q (25 %)</option></select>
@@ -116,6 +116,9 @@ dd.big{font-size:22px;color:var(--acc)}
       <label>Kamera
         <select id="cam"><option value="environment">Rückkamera</option><option value="user">Frontkamera</option></select>
       </label>
+      <label>QR-Erkennung
+        <select id="decSel"><option value="auto">Automatisch (Android: eingebauter Erkenner)</option><option value="jsqr">jsQR (Bibliothek, überall)</option></select>
+      </label>
       <label>Analyseauflösung (Pixel)
         <select id="proc"><option>480</option><option selected>720</option><option>960</option></select>
       </label>
@@ -129,6 +132,10 @@ dd.big{font-size:22px;color:var(--acc)}
         <dt>Audio-Puffer</dt><dd id="rBuf">–</dd>
       </dl>
       <div id="log"></div>
+      <details id="diag" open><summary>Diagnose: das Bild, das die Erkennung bekommt</summary>
+        <canvas id="dbg" width="160" height="160" style="width:160px;height:160px;margin-top:8px;border-radius:6px;background:#000;image-rendering:pixelated"></canvas>
+        <p id="dbgT" class="cap" style="margin-top:6px"></p>
+      </details>
       <div class="row"><button id="rBtn" class="go">Start</button><button id="rReset">Zähler zurücksetzen</button></div>
     </fieldset>
   </aside>
@@ -185,6 +192,31 @@ function parsePacket(b) {
 
 // Byte-Array -> String mit je einem Zeichen pro Byte (QR-Byte-Modus, keine UTF-8-Umwandlung)
 function toLatin1(b) { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; }
+
+// Base45 (RFC 9285): passt genau in den alphanumerischen QR-Modus, jeder QR-Leser gibt es unverändert als Text zurück
+const B45 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+function b45enc(b) {
+  let s = '';
+  for (let i = 0; i + 1 < b.length; i += 2) { const n = b[i] * 256 + b[i + 1]; s += B45[n % 45] + B45[(n / 45 | 0) % 45] + B45[n / 2025 | 0]; }
+  if (b.length % 2) { const n = b[b.length - 1]; s += B45[n % 45] + B45[n / 45 | 0]; }
+  return s;
+}
+function b45dec(s) {
+  if (typeof s !== 'string') return null;
+  const out = new Uint8Array(Math.floor(s.length / 3) * 2 + (s.length % 3 === 2 ? 1 : 0));
+  if (s.length % 3 === 1) return null;
+  let o = 0;
+  for (let i = 0; i < s.length; i += 3) {
+    const c = B45.indexOf(s[i]), d = B45.indexOf(s[i + 1]);
+    if (c < 0 || d < 0) return null;
+    if (i + 2 < s.length) {
+      const e = B45.indexOf(s[i + 2]); if (e < 0) return null;
+      const n = c + d * 45 + e * 2025; if (n > 65535) return null;
+      out[o++] = n >> 8; out[o++] = n & 255;
+    } else { const n = c + d * 45; if (n > 255) return null; out[o++] = n; }
+  }
+  return out;
+}
 
 // a ist neuer als b (16-Bit-Zähler mit Überlauf)
 function newer16(a, b) { const d = (a - b) & 0xffff; return d > 0 && d < 32768; }
@@ -291,7 +323,7 @@ updLabels();
 
 function drawQR(bytes) {
   const q = qrcode(0, $('ecc').value);
-  q.addData(toLatin1(bytes), 'Byte');
+  q.addData(b45enc(bytes), 'Alphanumeric');
   q.make();
   const n = q.getModuleCount(), quiet = 4, total = n + quiet * 2;
   const r = stage.getBoundingClientRect();
@@ -462,25 +494,36 @@ function hit(cls, txt) {
   clearTimeout(hitT); hitT = setTimeout(() => stage.classList.remove('hit'), 150);
 }
 setInterval(() => { if (R.run && performance.now() - lastHit > 800) setStat('', 'Kein QR-Code im Rahmen'); }, 300);
-function scan() {
+const dbgG = $('dbg').getContext('2d');
+async function scan() {
   if (!R.run) return;
   const next = () => { if (!R.run) return; vid.requestVideoFrameCallback ? vid.requestVideoFrameCallback(scan) : requestAnimationFrame(scan); };
   if (vid.readyState < 2 || R.busy) return next();
   R.busy = true;
-  const P = +$('proc').value, vw = vid.videoWidth, vh = vid.videoHeight;
-  const side = Math.min(vw, vh) * 0.9, sx = (vw - side) / 2, sy = (vh - side) / 2;
-  if (R.cv.width !== P) { R.cv.width = P; R.cv.height = P; }
-  rg.drawImage(vid, sx, sy, side, side, 0, 0, P, P);
-  const img = rg.getImageData(0, 0, P, P);
-  const t = performance.now();
-  const res = jsQR(img.data, P, P, { inversionAttempts: 'dontInvert' });
-  const w = R.stats.win; w.frames++; w.ms += performance.now() - t;
-  if (res && res.binaryData && res.binaryData.length) {
-    w.dec++;
-    const p = parsePacket(Uint8Array.from(res.binaryData));
-    if (p) { onPacket(p); hit(p.type === T_AUDIO ? 'aud' : 'ok', p.type === T_AUDIO ? 'Audio wird empfangen' : 'Daten werden empfangen'); }
-    else hit('', 'QR erkannt, aber kein QR-Link-Paket');
-  }
+  try {
+    const P = +$('proc').value, vw = vid.videoWidth, vh = vid.videoHeight;
+    const side = Math.min(vw, vh) * 0.9, sx = (vw - side) / 2, sy = (vh - side) / 2;
+    if (R.cv.width !== P) { R.cv.width = P; R.cv.height = P; }
+    rg.drawImage(vid, sx, sy, side, side, 0, 0, P, P);
+    const t = performance.now();
+    let text = null;
+    if (R.det) {
+      const codes = await R.det.detect(R.cv);
+      if (codes.length) text = codes[0].rawValue;
+    } else {
+      const img = rg.getImageData(0, 0, P, P);
+      const res = jsQR(img.data, P, P, { inversionAttempts: 'dontInvert' });
+      if (res) text = res.data;
+    }
+    const w = R.stats.win; w.frames++; w.ms += performance.now() - t;
+    if (text) {
+      w.dec++;
+      const b = b45dec(text.trim()), p = b && parsePacket(b);
+      if (p) { onPacket(p); hit(p.type === T_AUDIO ? 'aud' : 'ok', p.type === T_AUDIO ? 'Audio wird empfangen' : 'Daten werden empfangen'); }
+      else hit('', 'QR erkannt, aber kein QR-Link-Paket (Laptop-Seite neu laden?)');
+    }
+    if (t - (R.dbgT || 0) > 250) { R.dbgT = t; dbgG.drawImage(R.cv, 0, 0, 160, 160); }
+  } catch (e) { log('Analyse-Fehler: ' + e.message); }
   R.busy = false;
   next();
 }
@@ -503,16 +546,22 @@ function statTick() {
 
 async function startRecv() {
   try {
-    R.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: $('cam').value }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+    R.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: $('cam').value }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
   } catch (e) { log('Kamera nicht verfügbar: ' + e.message); $('warn').style.display = 'block'; $('warn').textContent = 'Kamera nicht verfügbar: ' + e.message; return false; }
   const tr = R.stream.getVideoTracks()[0];
   try { await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
   vid.srcObject = R.stream; await vid.play().catch(() => {});
   if (!R.audio) R.audio = makePlayer(); // AudioContext entsteht im Klick, darf daher abspielen
   R.audio.ctx.resume();
+  R.det = null;
+  if ($('decSel').value === 'auto' && 'BarcodeDetector' in window) {
+    try { if ((await BarcodeDetector.getSupportedFormats()).includes('qr_code')) R.det = new BarcodeDetector({ formats: ['qr_code'] }); } catch (e) {}
+  }
   resetStats(); rScope.clear(); R.run = true; setStat('', 'Kein QR-Code im Rahmen');
   if (mode === 'recv') { $('idle').style.display = 'none'; }
-  const s = tr.getSettings(); log('Kamera ' + s.width + '×' + s.height + ' @ ' + (s.frameRate ? Math.round(s.frameRate) : '?') + ' fps');
+  const s = tr.getSettings();
+  $('dbgT').textContent = 'Erkennung: ' + (R.det ? 'eingebauter Erkenner (BarcodeDetector)' : 'jsQR') + ' · Kamera ' + s.width + '×' + s.height + ' @ ' + (s.frameRate ? Math.round(s.frameRate) : '?') + ' fps · Analyse ' + $('proc').value + ' px';
+  log('Kamera ' + s.width + '×' + s.height + ' @ ' + (s.frameRate ? Math.round(s.frameRate) : '?') + ' fps');
   scan(); statTick();
   return true;
 }

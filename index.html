@@ -41,7 +41,7 @@ nav button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color
 
 <style>
 main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;padding:20px;max-width:1400px;margin:0 auto}
-@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr);padding:12px;gap:12px}#stage{max-width:min(100%,52vh)}}
 #stage{position:relative;background:#fff;border-radius:12px;display:grid;place-items:center;min-height:300px;aspect-ratio:1/1;max-height:calc(100vh - 120px);margin-inline:auto;width:100%;overflow:hidden}
 #qr{display:block;width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
 #vid{width:100%;height:100%;object-fit:cover;background:#000;display:none}
@@ -50,6 +50,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;padding:20p
 #stage.duplex #vid{display:block;position:absolute;right:10px;bottom:10px;width:28%;height:auto;aspect-ratio:1/1;border-radius:8px;border:2px solid var(--acc)}
 #box{position:absolute;inset:5%;border:2px dashed var(--acc);border-radius:6px;pointer-events:none;display:none}
 #stage.cam #box{display:block}
+#stage.hit #box{border-style:solid;border-color:#16a34a;border-width:4px}
 #idle{position:absolute;color:#5b5e63;font-size:15px;text-align:center;padding:20px}
 aside{display:flex;flex-direction:column;gap:14px}
 fieldset{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px;margin:0;display:grid;gap:12px}
@@ -62,8 +63,11 @@ label b{color:var(--ink);font-weight:500}
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:14px}
 dt{color:var(--mute)}dd{margin:0;text-align:end;font-variant-numeric:tabular-nums;font-weight:500}
 dd.big{font-size:22px;color:var(--acc)}
-#meter{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
-#meter i{display:block;height:100%;width:0;background:var(--acc)}
+.scope{display:block;width:100%;height:64px;border-radius:8px;background:light-dark(#fff,#111316);border:1px solid var(--line)}
+.status{display:flex;align-items:center;gap:10px;font-weight:500;font-size:15px}
+.status i{width:14px;height:14px;border-radius:50%;background:var(--line);flex:none}
+.status.ok i{background:#16a34a}.status.aud i{background:var(--acc)}
+.cap{font-size:13px;color:var(--mute);margin:-6px 0 0}
 #log{font-size:12px;color:var(--mute);min-height:1.5em;overflow-wrap:anywhere}
 .hide{display:none!important}
 </style>
@@ -94,7 +98,7 @@ dd.big{font-size:22px;color:var(--acc)}
         <select id="ecc"><option value="L">L (7 %), maximale Kapazität</option><option value="M" selected>M (15 %)</option><option value="Q">Q (25 %)</option></select>
       </label>
       <label class="chk" id="redL"><input id="red" type="checkbox" checked> Audio-Frames doppelt senden (Redundanz)</label>
-      <div id="meter" class="hide"><i></i></div>
+      <div id="meterW" class="hide"><canvas id="sScope" class="scope"></canvas><p class="cap">Mikrofon-Pegel: was gerade gesendet wird</p></div>
       <dl>
         <dt>QR-Version</dt><dd id="sVer">–</dd>
         <dt>Bytes pro Frame</dt><dd id="sBytes">–</dd>
@@ -106,6 +110,9 @@ dd.big{font-size:22px;color:var(--acc)}
 
     <fieldset id="fsRecv" class="hide">
       <legend>Empfänger</legend>
+      <div id="rStat" class="status"><i></i><span>Wartet auf Start</span></div>
+      <canvas id="rScope" class="scope"></canvas>
+      <p class="cap">Empfangenes Audio, so wie es abgespielt wird. Rot = verlorene Frames</p>
       <label>Kamera
         <select id="cam"><option value="environment">Rückkamera</option><option value="user">Frontkamera</option></select>
       </label>
@@ -240,6 +247,33 @@ async function keepAwake(on) {
   try { if (on && !wakeLock) wakeLock = await navigator.wakeLock?.request('screen'); else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; } } catch (e) {}
 }
 
+// ---------- Pegelband: scrollende Balken, ein Balken pro ca. 20 ms, null = verloren ----------
+function rms(x) { let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * x[i]; return Math.sqrt(s / (x.length || 1)); }
+const scopes = [];
+function makeScope(cv) {
+  const sc = { cv, h: [], N: 220, push(v) { this.h.push(v); if (this.h.length > this.N) this.h.shift(); }, clear() { this.h = []; } };
+  scopes.push(sc); return sc;
+}
+const sScope = makeScope($('sScope')), rScope = makeScope($('rScope'));
+const ACC = '#ff4f00', LOST = '#dc2626';
+(function drawScopes() {
+  for (const sc of scopes) {
+    const cv = sc.cv, w = cv.clientWidth, h = cv.clientHeight; if (!w) continue;
+    const d = devicePixelRatio || 1;
+    if (cv.width !== Math.round(w * d)) { cv.width = Math.round(w * d); cv.height = Math.round(h * d); }
+    const g = cv.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
+    g.fillStyle = 'rgba(128,128,128,.35)'; g.fillRect(0, h / 2, w, 1);
+    const bw = w / sc.N, n = sc.h.length;
+    for (let i = 0; i < n; i++) {
+      const v = sc.h[i], x = w - (n - i) * bw;
+      if (v === null) { g.fillStyle = LOST; g.fillRect(x, 4, Math.max(1, bw - .5), h - 8); continue; }
+      const bh = Math.max(1, Math.min(1, Math.sqrt(v) * 2.2) * (h - 6));
+      g.fillStyle = ACC; g.fillRect(x, (h - bh) / 2, Math.max(1, bw - .5), bh);
+    }
+  }
+  requestAnimationFrame(drawScopes);
+})();
+
 // ======================= SENDER =======================
 const S = { run: false, seq: 0, last: 0, raf: 0, mic: null, queue: [], prev: [], fseq: 0, sentBytes: 0, t0: 0, rms: 0 };
 
@@ -249,7 +283,7 @@ function updLabels() {
   const mic = $('src').value === 'mic';
   $('codecL').classList.toggle('hide', !mic);
   $('redL').classList.toggle('hide', !mic);
-  $('meter').classList.toggle('hide', !mic);
+  $('meterW').classList.toggle('hide', !mic);
   $('sizeL').classList.toggle('hide', mic);
 }
 ['size', 'fps', 'src'].forEach(id => $(id).addEventListener('input', updLabels));
@@ -296,7 +330,6 @@ function sendLoop(t) {
   $('sSeq').textContent = S.seq;
   const sec = (performance.now() - S.t0) / 1000;
   if (sec > 0.5) $('sRate').textContent = (S.sentBytes * 8 / sec / 1000).toFixed(1) + ' kbit/s';
-  if (S.mic) $('meter').firstElementChild.style.width = Math.min(100, S.rms * 400) + '%';
 }
 
 async function startMic() {
@@ -334,10 +367,10 @@ async function startMic() {
   srcN.connect(proc); proc.connect(ctx.destination); // ScriptProcessor läuft nur verbunden; Ausgabe bleibt still
   return m;
 }
-function meter(x) { let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * x[i]; S.rms = Math.sqrt(s / x.length); }
+function meter(x) { sScope.push(rms(x)); }
 
 async function startSend() {
-  S.seq = 0; S.sentBytes = 0; S.queue = []; S.prev = []; S.fseq = 0; S.t0 = performance.now(); S.last = 0;
+  sScope.clear(); S.seq = 0; S.sentBytes = 0; S.queue = []; S.prev = []; S.fseq = 0; S.t0 = performance.now(); S.last = 0;
   if ($('src').value === 'mic') {
     try { S.mic = await startMic(); } catch (e) { log(e.message); $('warn').style.display = 'block'; $('warn').textContent = e.message; return false; }
   }
@@ -371,8 +404,10 @@ function makePlayer() {
     if (P.head < now + 0.02 || P.head > now + 1.0) P.head = now + 0.2; // Jitter-Puffer 200 ms, Neustart bei Lücke oder Stau
     const buf = ctx.createBuffer(1, f32.length, rate); buf.copyToChannel(f32, 0);
     const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start(P.head);
+    const lv = rms(f32); setTimeout(() => rScope.push(lv), Math.max(0, (P.head - now) * 1000));
     P.head += buf.duration;
   };
+  P.lost = k => { const dl = Math.max(0, (P.head - ctx.currentTime) * 1000); setTimeout(() => { for (let i = 0; i < Math.min(k, 50); i++) rScope.push(null); }, dl); };
   P.ensureOpus = () => {
     if (P.dec) return true;
     if (typeof AudioDecoder === 'undefined') { log('Kein Opus-Decoder in diesem Browser. Sender auf μ-law umstellen.'); return false; }
@@ -391,7 +426,7 @@ function onAudio(p) {
   const ents = p.entries.slice().sort((a, b) => newer16(a.f, b.f) ? 1 : -1);
   for (const e of ents) {
     if (st.aLast !== null && !newer16(e.f, st.aLast)) continue; // Duplikat (Redundanz oder gleicher QR mehrfach gesehen)
-    if (st.aLast !== null) st.aLost += ((e.f - st.aLast) & 0xffff) - 1;
+    if (st.aLast !== null) { const g = ((e.f - st.aLast) & 0xffff) - 1; if (g > 0) { st.aLost += g; P.lost(g); } }
     st.aLast = e.f; st.aRx++;
     if (p.codec === C_OPUS) {
       if (P.ensureOpus()) P.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: e.f * 20000, data: e.d }));
@@ -420,6 +455,13 @@ function onPacket(p) {
   }
 }
 
+let hitT = 0, lastHit = 0;
+function setStat(cls, txt) { const e = $('rStat'); e.className = 'status ' + cls; e.lastElementChild.textContent = txt; }
+function hit(cls, txt) {
+  lastHit = performance.now(); setStat(cls, txt); stage.classList.add('hit');
+  clearTimeout(hitT); hitT = setTimeout(() => stage.classList.remove('hit'), 150);
+}
+setInterval(() => { if (R.run && performance.now() - lastHit > 800) setStat('', 'Kein QR-Code im Rahmen'); }, 300);
 function scan() {
   if (!R.run) return;
   const next = () => { if (!R.run) return; vid.requestVideoFrameCallback ? vid.requestVideoFrameCallback(scan) : requestAnimationFrame(scan); };
@@ -436,7 +478,8 @@ function scan() {
   if (res && res.binaryData && res.binaryData.length) {
     w.dec++;
     const p = parsePacket(Uint8Array.from(res.binaryData));
-    if (p) onPacket(p);
+    if (p) { onPacket(p); hit(p.type === T_AUDIO ? 'aud' : 'ok', p.type === T_AUDIO ? 'Audio wird empfangen' : 'Daten werden empfangen'); }
+    else hit('', 'QR erkannt, aber kein QR-Link-Paket');
   }
   R.busy = false;
   next();
@@ -467,7 +510,7 @@ async function startRecv() {
   vid.srcObject = R.stream; await vid.play().catch(() => {});
   if (!R.audio) R.audio = makePlayer(); // AudioContext entsteht im Klick, darf daher abspielen
   R.audio.ctx.resume();
-  resetStats(); R.run = true;
+  resetStats(); rScope.clear(); R.run = true; setStat('', 'Kein QR-Code im Rahmen');
   if (mode === 'recv') { $('idle').style.display = 'none'; }
   const s = tr.getSettings(); log('Kamera ' + s.width + '×' + s.height + ' @ ' + (s.frameRate ? Math.round(s.frameRate) : '?') + ' fps');
   scan(); statTick();
@@ -476,7 +519,7 @@ async function startRecv() {
 function stopRecv() {
   R.run = false;
   if (R.stream) { R.stream.getTracks().forEach(t => t.stop()); R.stream = null; }
-  vid.srcObject = null;
+  vid.srcObject = null; stage.classList.remove('hit'); setStat('', 'Gestoppt');
   if (R.audio) { try { R.audio.dec?.close(); } catch (e) {} R.audio.ctx.close(); R.audio = null; }
 }
 
